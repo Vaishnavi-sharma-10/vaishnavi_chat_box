@@ -439,6 +439,51 @@ async function resolveVerifiedState(forceRefresh = false): Promise<{
     }
   }
 
+  // Fallback discovery for external API keys where configured default aliases are absent
+  if (verifiedModels.length === 0 && discoveredModels.size > 0) {
+    const fallbackCandidates = Array.from(discoveredModels.entries())
+      .filter(([name, supportsGen]) => {
+        if (!supportsGen) return false;
+        const lower = name.toLowerCase();
+        if (!lower.startsWith('gemini-')) return false;
+        if (
+          lower.startsWith('gemini-1.') ||
+          lower.startsWith('gemini-2.0') ||
+          lower === 'gemini-pro' ||
+          lower.startsWith('gemini-pro-')
+        ) {
+          return false;
+        }
+        if (
+          lower.includes('image') ||
+          lower.includes('tts') ||
+          lower.includes('live') ||
+          lower.includes('transcribe') ||
+          lower.includes('embedding') ||
+          lower.includes('robotics') ||
+          lower.includes('computer-use')
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map(([name]) => name)
+      .sort((a, b) => {
+        const score = (id: string) =>
+          (id.includes('flash-lite') ? 3 : id.includes('flash') ? 4 : id.includes('pro') ? 2 : 1) +
+          (id.includes('2.5') || id.includes('3.') || id.includes('4-') ? 2 : 0);
+        return score(b) - score(a);
+      });
+
+    for (const id of fallbackCandidates.slice(0, 3)) {
+      verifiedModels.push({
+        id,
+        supportsThinkingLevel: id.startsWith('gemini-4-') || id.startsWith('gemini-3-') || id.startsWith('gemini-2.5-'),
+        verified: true,
+      });
+    }
+  }
+
   const ready = verifiedModels.length > 0;
   const entry: VerificationCacheEntry = {
     expiresAt: Date.now() + (ready ? CACHE_TTL_MS : 30_000),

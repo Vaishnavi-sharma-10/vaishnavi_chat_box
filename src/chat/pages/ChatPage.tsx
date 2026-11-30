@@ -66,11 +66,6 @@ export function ChatPage() {
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
-  const models = providerStatus?.models || [];
-  const verifiedModels = models.filter((m) => m.verified !== false);
-  const resolvedDefaultModelId =
-    providerStatus?.defaultModelId || verifiedModels[0]?.id || models[0]?.id || '';
-  const activeModelId = activeConversation?.modelId || resolvedDefaultModelId;
   const isStreaming = activeConversation ? Boolean(streamingByConvId[activeConversation.id]) : false;
 
   useEffect(() => {
@@ -88,7 +83,7 @@ export function ChatPage() {
 
     let targetConv = activeConversation;
     if (!targetConv) {
-      targetConv = createConversation(activeModelId);
+      targetConv = createConversation();
       navigate(`/chat/${targetConv.id}`, { replace: true });
     }
 
@@ -101,7 +96,7 @@ export function ChatPage() {
   };
 
   const handleNewChat = () => {
-    const conv = createConversation(resolvedDefaultModelId);
+    const conv = createConversation();
     setComposerText('');
     setAttachments([]);
     navigate(`/chat/${conv.id}`);
@@ -127,8 +122,7 @@ export function ChatPage() {
     try {
       const plan = await synthesizeWorkspacePlanFromChat(
         activeConversation.title,
-        activeConversation.messages,
-        activeModelId || undefined
+        activeConversation.messages
       );
       const ws = createWorkspaceFromPlan(plan, activeConversation.title);
       navigate(`/workspace/${ws.id}`);
@@ -199,9 +193,7 @@ export function ChatPage() {
   const showProviderNotice =
     !statusLoading &&
     providerStatus &&
-    (!providerStatus.configured ||
-      providerStatus.keyValid === false ||
-      (models.length > 0 && verifiedModels.length === 0));
+    !providerStatus.ready;
 
   return (
     <motion.div
@@ -310,10 +302,10 @@ export function ChatPage() {
           <div className="flex items-center gap-2.5 min-w-0">
             <AlertCircle className="h-4 w-4 text-warning shrink-0" />
             <span>
-              {!providerStatus.configured
-                ? 'NEXUS AI is not configured on the server yet. Add your API secret in Settings > Secrets to start chatting.'
-                : providerStatus.errorCode === 'NETWORK_ERROR'
+              {providerStatus.errorCode === 'NETWORK_ERROR'
                 ? 'Unable to reach the NEXUS AI backend service. Check your connection and try again.'
+                : !providerStatus.configured
+                ? 'NEXUS AI is not configured on the server yet. Add your API secret in Settings > Secrets to start chatting.'
                 : 'NEXUS AI could not be verified right now. Check your configuration in Settings > Secrets and try again.'}
             </span>
           </div>
