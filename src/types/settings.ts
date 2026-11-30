@@ -1,0 +1,27 @@
+export type ThemeMode = 'dark' | 'light';
+export type InterfaceDensity = 'comfortable' | 'compact';
+
+export interface UserProfile {
+  name: string;
+  role: string;
+}
+
+export interface AppSettings {
+  appearance: {
+    theme: ThemeMode;
+    density: InterfaceDensity;
+  };
+  profile: UserProfile;
+  general: {
+    defaultLanding: 'home' | 'workspaces' | 'discover';
+    confirmBeforeDelete: boolean;
+    showKeyboardHints: boolean;
+  };
+  aiSimulation: {
+    autoSuggestWidgets: boolean;
+    responseVerbosity: 'concise' | 'detailed';
+  };
+  privacy: {
+    persistLocally: boolean;
+  };
+}

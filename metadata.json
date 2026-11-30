@@ -1,0 +1,6 @@
+{
+  "name": "NEXUS",
+  "description": "An adaptive AI workspace platform that transforms intentions into structured, interactive workspaces.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
