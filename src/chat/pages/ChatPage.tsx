@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -64,36 +64,69 @@ export function ChatPage() {
   const [convertingToWorkspace, setConvertingToWorkspace] = useState(false);
   const [convertError, setConvertError] = useState<string | null>(null);
 
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const sendingGuardRef = useRef(false);
 
   const isStreaming = activeConversation ? Boolean(streamingByConvId[activeConversation.id]) : false;
 
+  // Scroll cleanly on new messages, and only follow stream if user is near the bottom
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeConversation?.messages.length, isStreaming]);
+    const container = messagesContainerRef.current;
+    if (!container) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      return;
+    }
+    const distanceFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (distanceFromBottom < 220 || activeConversation?.messages.length === 1) {
+      messagesEndRef.current?.scrollIntoView({ behavior: isStreaming ? 'auto' : 'smooth' });
+    }
+  }, [
+    activeConversation?.messages.length,
+    activeConversation?.messages[activeConversation.messages.length - 1]?.content,
+    isStreaming,
+  ]);
 
   useEffect(() => {
     setEditingTitle(false);
   }, [id]);
 
-  const handleSend = async (overrideText?: string) => {
-    const textToSend = (overrideText ?? composerText).trim();
-    const validAtts = overrideText ? [] : attachments.filter((a) => a.kind !== 'unsupported');
-    if (!textToSend && validAtts.length === 0) return;
+  const handleSend = useCallback(
+    async (overrideText?: string) => {
+      if (sendingGuardRef.current || isStreaming) return;
+      const textToSend = (overrideText ?? composerText).trim();
+      const validAtts = overrideText ? [] : attachments.filter((a) => a.kind !== 'unsupported');
+      if (!textToSend && validAtts.length === 0) return;
 
-    let targetConv = activeConversation;
-    if (!targetConv) {
-      targetConv = createConversation();
-      navigate(`/chat/${targetConv.id}`, { replace: true });
-    }
+      sendingGuardRef.current = true;
+      try {
+        let targetConv = activeConversation;
+        if (!targetConv) {
+          targetConv = createConversation();
+          navigate(`/chat/${targetConv.id}`, { replace: true });
+        }
 
-    if (!overrideText) {
-      setComposerText('');
-      setAttachments([]);
-    }
+        if (!overrideText) {
+          setComposerText('');
+          setAttachments([]);
+        }
 
-    await sendUserPrompt(targetConv.id, textToSend, validAtts);
-  };
+        await sendUserPrompt(targetConv.id, textToSend, validAtts);
+      } finally {
+        sendingGuardRef.current = false;
+      }
+    },
+    [
+      activeConversation,
+      attachments,
+      composerText,
+      createConversation,
+      isStreaming,
+      navigate,
+      sendUserPrompt,
+    ]
+  );
 
   const handleNewChat = () => {
     const conv = createConversation();
@@ -112,10 +145,10 @@ export function ChatPage() {
   const handleDeleteConversation = () => {
     if (!activeConversation) return;
     deleteConversation(activeConversation.id);
-    navigate('/chat');
+    navigate('/');
   };
 
-  const handleTurnIntoWorkspace = async () => {
+  const handleTurnIntoWorkspace = useCallback(async () => {
     if (!activeConversation || activeConversation.messages.length === 0) return;
     setConvertError(null);
     setConvertingToWorkspace(true);
@@ -135,7 +168,15 @@ export function ChatPage() {
     } finally {
       setConvertingToWorkspace(false);
     }
-  };
+  }, [activeConversation, createWorkspaceFromPlan, navigate]);
+
+  const handleRegenerateMessage = useCallback(
+    (msgId: string) => {
+      if (!activeConversation) return;
+      void regenerateAssistantMessage(activeConversation.id, msgId);
+    },
+    [activeConversation, regenerateAssistantMessage]
+  );
 
   const handleFallbackLocalWorkspace = async () => {
     if (!activeConversation) return;
@@ -181,7 +222,7 @@ export function ChatPage() {
         </p>
         <button
           type="button"
-          onClick={() => navigate('/chat')}
+          onClick={() => navigate('/')}
           className="rounded-lg bg-accent-deep px-4 py-2 text-xs font-semibold text-white hover:opacity-90"
         >
           Start New Chat
@@ -321,10 +362,10 @@ export function ChatPage() {
       )}
 
       {/* Fluid Conversation Viewport */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-8">
+      <div ref={messagesContainerRef} className="flex-1 overflow-y-auto px-4 sm:px-6 py-8">
         <div className="mx-auto max-w-3xl space-y-8">
           {!activeConversation || activeConversation.messages.length === 0 ? (
-            <ChatWelcome onSelectPrompt={(prompt) => handleSend(prompt)} />
+            <ChatWelcome onSelectPrompt={(prompt) => void handleSend(prompt)} />
           ) : (
             activeConversation.messages.map((msg) => (
               <ChatMessageBubble
@@ -332,9 +373,7 @@ export function ChatPage() {
                 message={msg}
                 isLastAssistant={msg.id === lastAssistantId}
                 isStreamingAny={isStreaming}
-                onRegenerate={(msgId) =>
-                  regenerateAssistantMessage(activeConversation.id, msgId)
-                }
+                onRegenerate={handleRegenerateMessage}
                 onTurnIntoWorkspace={handleTurnIntoWorkspace}
               />
             ))

@@ -63,11 +63,11 @@ function SidebarContent({
   }, [conversations, chatQuery]);
 
   const navItems = [
-    { to: '/chat', label: 'Chat', icon: MessageSquare, end: false },
-    { to: '/', label: 'Home', icon: Home, end: true },
-    { to: '/discover', label: 'Discover', icon: Compass, end: false },
-    { to: '/workspaces', label: 'My Workspaces', icon: FolderKanban, end: false },
-    { to: '/settings', label: 'Settings', icon: Settings, end: false },
+    { to: '/', label: 'Chat', icon: MessageSquare, isChat: true },
+    { to: '/home', label: 'Home', icon: Home, isChat: false },
+    { to: '/discover', label: 'Discover', icon: Compass, isChat: false },
+    { to: '/workspaces', label: 'My Workspaces', icon: FolderKanban, isChat: false },
+    { to: '/settings', label: 'Settings', icon: Settings, isChat: false },
   ];
 
   const handleNewChat = () => {
@@ -158,33 +158,29 @@ function SidebarContent({
           <nav className="flex flex-col gap-0.5" aria-label="Main navigation">
             {navItems.map((item) => {
               const Icon = item.icon;
+              const isActive = item.isChat
+                ? location.pathname === '/' || location.pathname.startsWith('/chat')
+                : location.pathname === item.to || location.pathname.startsWith(`${item.to}/`);
               return (
                 <NavLink
                   key={item.to}
                   to={item.to}
-                  end={item.end}
                   onClick={onCloseMobile}
                   title={collapsed ? item.label : undefined}
-                  className={({ isActive }) =>
-                    `relative flex items-center ${
-                      collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
-                    } py-2 rounded-md text-[13px] font-medium transition-colors whitespace-nowrap ${
-                      isActive
-                        ? 'bg-surface-high text-ink'
-                        : 'text-ink-muted hover:bg-surface hover:text-ink'
-                    }`
-                  }
+                  className={`relative flex items-center ${
+                    collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
+                  } py-2 rounded-md text-[13px] font-medium transition-colors whitespace-nowrap ${
+                    isActive
+                      ? 'bg-surface-high text-ink'
+                      : 'text-ink-muted hover:bg-surface hover:text-ink'
+                  }`}
                 >
-                  {({ isActive }) => (
-                    <>
-                      <Icon
-                        className={`h-4 w-4 shrink-0 ${
-                          isActive ? 'text-accent' : 'text-ink-subtle'
-                        }`}
-                      />
-                      {!collapsed && <span className="truncate">{item.label}</span>}
-                    </>
-                  )}
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      isActive ? 'text-accent' : 'text-ink-subtle'
+                    }`}
+                  />
+                  {!collapsed && <span className="truncate">{item.label}</span>}
                 </NavLink>
               );
             })}
@@ -442,7 +438,7 @@ export function Sidebar() {
   const handleDeleteChat = (conv: Conversation) => {
     deleteConversation(conv.id);
     if (location.pathname === `/chat/${conv.id}`) {
-      navigate('/chat');
+      navigate('/');
     }
   };
 
@@ -536,7 +532,7 @@ export function Sidebar() {
               onClick={() => {
                 setNewModalOpen(false);
                 setMobileNavOpen(false);
-                navigate('/');
+                navigate('/home');
               }}
               className="text-xs font-medium text-accent hover:underline"
             >

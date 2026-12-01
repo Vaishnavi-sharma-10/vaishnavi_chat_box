@@ -25,6 +25,10 @@ interface StreamChatParams {
   onError: (info: ChatErrorInfo) => void;
 }
 
+const MAX_CLIENT_CONTEXT_MESSAGES = 14;
+const CLIENT_RECENT_BINARY_WINDOW = 2;
+const STREAM_IDLE_TIMEOUT_MS = 28000;
+
 export async function streamChatResponse({
   messages,
   signal,
@@ -32,8 +36,8 @@ export async function streamChatResponse({
   onDone,
   onError,
 }: StreamChatParams): Promise<void> {
-  // Exclude errored or empty messages so conversation history stays valid across retries
-  const payloadMessages = messages
+  // Exclude errored or empty messages and keep a lean recent context window
+  const validHistory = messages
     .filter((m) => {
       if (m.status === 'error') return false;
       const hasContent = m.content.trim().length > 0;
@@ -42,7 +46,11 @@ export async function streamChatResponse({
       );
       return hasContent || hasValidAttachments;
     })
-    .map((m) => ({
+    .slice(-MAX_CLIENT_CONTEXT_MESSAGES);
+
+  const payloadMessages = validHistory.map((m, idx) => {
+    const keepBinaryData = idx >= validHistory.length - CLIENT_RECENT_BINARY_WINDOW;
+    return {
       role: m.role,
       content: m.content,
       attachments: m.attachments
@@ -51,10 +59,40 @@ export async function streamChatResponse({
           name: a.name,
           mimeType: a.mimeType,
           kind: a.kind,
-          data: a.data,
+          data:
+            keepBinaryData || a.kind === 'text'
+              ? a.kind === 'text' && !keepBinaryData
+                ? a.data?.slice(0, 4000)
+                : a.data
+              : undefined,
           size: a.size,
         })),
-    }));
+    };
+  });
+
+  const internalController = new AbortController();
+  let timedOut = false;
+
+  const onCallerAbort = () => internalController.abort();
+  if (signal.aborted) return;
+  signal.addEventListener('abort', onCallerAbort, { once: true });
+
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      timedOut = true;
+      internalController.abort();
+    }, STREAM_IDLE_TIMEOUT_MS);
+  };
+  const clearIdleTimer = () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+
+  resetIdleTimer();
 
   let response: Response;
   try {
@@ -64,21 +102,26 @@ export async function streamChatResponse({
       body: JSON.stringify({
         messages: payloadMessages,
       }),
-      signal,
+      signal: internalController.signal,
     });
   } catch (err) {
+    clearIdleTimer();
+    signal.removeEventListener('abort', onCallerAbort);
     if (signal.aborted) return;
     onError({
-      code: 'NETWORK_ERROR',
-      message:
-        err instanceof Error && err.message
-          ? `Network failure connecting to NEXUS AI: ${err.message}`
-          : 'Network failure connecting to NEXUS AI. Check your connection and retry.',
+      code: timedOut ? 'MODEL_UNAVAILABLE' : 'NETWORK_ERROR',
+      message: timedOut
+        ? 'NEXUS AI took too long to start responding. Please retry.'
+        : err instanceof Error && err.message
+        ? `Network failure connecting to NEXUS AI: ${err.message}`
+        : 'Network failure connecting to NEXUS AI. Check your connection and retry.',
     });
     return;
   }
 
   if (!response.ok) {
+    clearIdleTimer();
+    signal.removeEventListener('abort', onCallerAbort);
     try {
       const errJson = (await response.json()) as {
         error?: string;
@@ -100,6 +143,8 @@ export async function streamChatResponse({
   }
 
   if (!response.body) {
+    clearIdleTimer();
+    signal.removeEventListener('abort', onCallerAbort);
     onError({
       code: 'NETWORK_ERROR',
       message: 'Empty response stream received from server.',
@@ -153,6 +198,7 @@ export async function streamChatResponse({
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
+      resetIdleTimer();
       buffer += decoder.decode(value, { stream: true });
 
       const events = buffer.split('\n\n');
@@ -160,10 +206,16 @@ export async function streamChatResponse({
 
       for (const rawEvent of events) {
         if (processEventBlock(rawEvent) === 'finished') {
+          clearIdleTimer();
+          signal.removeEventListener('abort', onCallerAbort);
+          await reader.cancel().catch(() => {});
           return;
         }
       }
     }
+
+    clearIdleTimer();
+    signal.removeEventListener('abort', onCallerAbort);
 
     if (buffer.trim()) {
       if (processEventBlock(buffer) === 'finished') {
@@ -181,13 +233,17 @@ export async function streamChatResponse({
 
     onDone();
   } catch (err) {
+    clearIdleTimer();
+    signal.removeEventListener('abort', onCallerAbort);
+    await reader.cancel().catch(() => {});
     if (signal.aborted) return;
     onError({
-      code: 'NETWORK_ERROR',
-      message:
-        err instanceof Error && err.message
-          ? `Stream interrupted: ${err.message}`
-          : 'Connection interrupted while streaming response.',
+      code: timedOut ? 'MODEL_UNAVAILABLE' : 'NETWORK_ERROR',
+      message: timedOut
+        ? 'Response stream timed out before completing. Please retry.'
+        : err instanceof Error && err.message
+        ? `Stream interrupted: ${err.message}`
+        : 'Connection interrupted while streaming response.',
     });
   }
 }

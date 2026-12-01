@@ -50,6 +50,11 @@ export interface IncomingMessage {
 }
 
 export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // 8 MB
+const MAX_CHAT_HISTORY_MESSAGES = 14;
+const RECENT_ATTACHMENT_TURN_WINDOW = 2;
+const MAX_OLDER_MESSAGE_CHARS = 12000;
+const STREAM_FIRST_CHUNK_TIMEOUT_MS = 18000;
+const STRUCTURED_REQUEST_TIMEOUT_MS = 30000;
 
 const ALLOWED_INLINE_MIMES = new Set([
   'image/png',
@@ -62,27 +67,31 @@ const ALLOWED_INLINE_MIMES = new Set([
 
 /**
  * Internal supported model registry configured via environment or verified defaults.
+ * - gemini-3.1-flash-lite: ultra-fast, minimal-thinking model ideal for low-latency chat.
+ * - gemini-4-hydrogen: balanced general model used as fallback or for structured workspace synthesis.
  * Provider/model identifiers stay strictly internal to the server AI service.
  */
 const KNOWN_MODEL_SPECS: Record<string, ConfiguredModelSpec> = {
-  'gemini-4-hydrogen': {
-    id: 'gemini-4-hydrogen',
-    supportsThinkingLevel: true,
-  },
   'gemini-3.1-flash-lite': {
     id: 'gemini-3.1-flash-lite',
     supportsThinkingLevel: false,
   },
+  'gemini-4-hydrogen': {
+    id: 'gemini-4-hydrogen',
+    supportsThinkingLevel: true,
+  },
 };
 
-function parseConfiguredModelIds(): string[] {
+function parseConfiguredModelIds(preferFast = true): string[] {
   const envPrimary = process.env.GEMINI_PRIMARY_MODEL?.trim();
   const envFallbacks = (process.env.GEMINI_FALLBACK_MODELS || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const defaultOrder = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const defaultOrder = preferFast
+    ? ['gemini-3.1-flash-lite', 'gemini-4-hydrogen']
+    : ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
   const combined: string[] = [];
 
   if (envPrimary) combined.push(envPrimary);
@@ -101,7 +110,7 @@ function getDefaultThinkingLevel(): 'LOW' | 'MEDIUM' | 'HIGH' {
   if (envLevel === 'HIGH' || envLevel === 'MEDIUM' || envLevel === 'LOW') {
     return envLevel;
   }
-  // LOW minimizes first-token latency and server load for responsive conversational chat
+  // LOW minimizes first-token latency when a thinking-capable fallback model is used
   return 'LOW';
 }
 
@@ -176,12 +185,12 @@ function parseRetryAfterSeconds(err: unknown, rawText: string): number | undefin
     if (val) {
       const asNum = Number(val);
       if (Number.isFinite(asNum) && asNum > 0) {
-        return Math.min(Math.ceil(asNum), 10);
+        return Math.min(Math.ceil(asNum), 8);
       }
       const parsedDate = Date.parse(val);
       if (Number.isFinite(parsedDate)) {
         const diffSec = Math.ceil((parsedDate - Date.now()) / 1000);
-        if (diffSec > 0) return Math.min(diffSec, 10);
+        if (diffSec > 0) return Math.min(diffSec, 8);
       }
     }
   }
@@ -189,20 +198,20 @@ function parseRetryAfterSeconds(err: unknown, rawText: string): number | undefin
   const delayMatch = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i.exec(rawText);
   if (delayMatch) {
     const secs = Math.ceil(Number(delayMatch[1]));
-    if (Number.isFinite(secs) && secs > 0) return Math.min(secs, 10);
+    if (Number.isFinite(secs) && secs > 0) return Math.min(secs, 8);
   }
 
   const textMatch = /retry (?:in|after)\s+(\d+(?:\.\d+)?)\s*s/i.exec(rawText);
   if (textMatch) {
     const secs = Math.ceil(Number(textMatch[1]));
-    if (Number.isFinite(secs) && secs > 0) return Math.min(secs, 10);
+    if (Number.isFinite(secs) && secs > 0) return Math.min(secs, 8);
   }
 
   return undefined;
 }
 
 export function classifyProviderError(err: unknown): ClassifiedError {
-  const errRecord = err as { status?: number; code?: string | number; message?: unknown } | null;
+  const errRecord = err as { status?: number; code?: string | number; message?: unknown; name?: string } | null;
   const httpStatus = typeof errRecord?.status === 'number' ? errRecord.status : undefined;
   const rawMessage =
     err instanceof Error
@@ -257,13 +266,15 @@ export function classifyProviderError(err: unknown): ClassifiedError {
     combinedLower.includes('unavailable') ||
     combinedLower.includes('high demand') ||
     combinedLower.includes('overloaded') ||
-    combinedLower.includes('service unavailable')
+    combinedLower.includes('service unavailable') ||
+    combinedLower.includes('timed out') ||
+    combinedLower.includes('timeout')
   ) {
     return {
       status: 503,
       code: 'MODEL_UNAVAILABLE',
       message:
-        'NEXUS AI is temporarily experiencing high demand. Please retry in a moment.',
+        'NEXUS AI took too long to respond or is experiencing high demand. Please retry.',
       retryable: true,
       retryAfterSeconds,
     };
@@ -332,13 +343,67 @@ interface VerificationCacheEntry {
 }
 
 let verificationCache: VerificationCacheEntry | null = null;
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_TTL_MS = 15 * 60 * 1000;
+
+async function discoverFallbackModels(ai: GoogleGenAI): Promise<VerifiedModelOption[]> {
+  const discoveredModels = new Map<string, boolean>();
+  const pager = await ai.models.list({ config: { pageSize: 100 } });
+  for await (const m of pager) {
+    if (!m.name) continue;
+    const shortName = m.name.replace(/^models\//, '');
+    const actions = Array.isArray(m.supportedActions) ? m.supportedActions : [];
+    const supportsGen =
+      actions.length === 0 || actions.includes('generateContent');
+    discoveredModels.set(shortName, supportsGen);
+  }
+
+  const fallbackCandidates = Array.from(discoveredModels.entries())
+    .filter(([name, supportsGen]) => {
+      if (!supportsGen) return false;
+      const lower = name.toLowerCase();
+      if (!lower.startsWith('gemini-')) return false;
+      if (
+        lower.startsWith('gemini-1.') ||
+        lower.startsWith('gemini-2.0') ||
+        lower === 'gemini-pro' ||
+        lower.startsWith('gemini-pro-')
+      ) {
+        return false;
+      }
+      if (
+        lower.includes('image') ||
+        lower.includes('tts') ||
+        lower.includes('live') ||
+        lower.includes('transcribe') ||
+        lower.includes('embedding') ||
+        lower.includes('robotics') ||
+        lower.includes('computer-use')
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map(([name]) => name)
+    .sort((a, b) => {
+      const score = (id: string) =>
+        (id.includes('flash-lite') ? 4 : id.includes('flash') ? 3 : id.includes('pro') ? 2 : 1) +
+        (id.includes('2.5') || id.includes('3.') || id.includes('4-') ? 2 : 0);
+      return score(b) - score(a);
+    });
+
+  return fallbackCandidates.slice(0, 3).map((id) => ({
+    id,
+    supportsThinkingLevel:
+      id.startsWith('gemini-4-') || id.startsWith('gemini-3-') || id.startsWith('gemini-2.5-'),
+    verified: true,
+  }));
+}
 
 async function resolveVerifiedState(forceRefresh = false): Promise<{
   status: ProviderStatusResult;
   verifiedModels: VerifiedModelOption[];
 }> {
-  const modelIds = parseConfiguredModelIds();
+  const modelIds = parseConfiguredModelIds(true);
   const ai = createAIClient();
 
   if (!ai) {
@@ -362,53 +427,10 @@ async function resolveVerifiedState(forceRefresh = false): Promise<{
     };
   }
 
-  const discoveredModels = new Map<string, boolean>();
-  let authFailure: ClassifiedError | null = null;
-
-  try {
-    const pager = await ai.models.list({ config: { pageSize: 100 } });
-    for await (const m of pager) {
-      if (!m.name) continue;
-      const shortName = m.name.replace(/^models\//, '');
-      const actions = Array.isArray(m.supportedActions) ? m.supportedActions : [];
-      const supportsGen =
-        actions.length === 0 || actions.includes('generateContent');
-      discoveredModels.set(shortName, supportsGen);
-    }
-  } catch (err) {
-    const classified = classifyProviderError(err);
-    if (classified.code === 'API_KEY_INVALID') {
-      authFailure = classified;
-    }
-  }
-
-  if (authFailure) {
-    const entry: VerificationCacheEntry = {
-      expiresAt: Date.now() + 30_000,
-      status: {
-        configured: true,
-        keyValid: false,
-        ready: false,
-        errorCode: authFailure.code,
-        statusMessage: authFailure.message,
-      },
-      verifiedModels: [],
-    };
-    verificationCache = entry;
-    return { status: entry.status, verifiedModels: [] };
-  }
-
   const verifiedModels: VerifiedModelOption[] = [];
 
+  // Fast single-model check first instead of scanning 100 models on cold starts
   for (const id of modelIds) {
-    const listedSupport = discoveredModels.get(id);
-    if (listedSupport !== undefined) {
-      if (listedSupport) {
-        verifiedModels.push({ ...getSpecForModel(id), verified: true });
-      }
-      continue;
-    }
-
     try {
       const modelInfo = await ai.models.get({ model: id });
       const actions = Array.isArray(modelInfo.supportedActions)
@@ -418,6 +440,7 @@ async function resolveVerifiedState(forceRefresh = false): Promise<{
         actions.length === 0 || actions.includes('generateContent');
       if (supportsGen) {
         verifiedModels.push({ ...getSpecForModel(id), verified: true });
+        break;
       }
     } catch (err) {
       const classified = classifyProviderError(err);
@@ -439,48 +462,28 @@ async function resolveVerifiedState(forceRefresh = false): Promise<{
     }
   }
 
-  // Fallback discovery for external API keys where configured default aliases are absent
-  if (verifiedModels.length === 0 && discoveredModels.size > 0) {
-    const fallbackCandidates = Array.from(discoveredModels.entries())
-      .filter(([name, supportsGen]) => {
-        if (!supportsGen) return false;
-        const lower = name.toLowerCase();
-        if (!lower.startsWith('gemini-')) return false;
-        if (
-          lower.startsWith('gemini-1.') ||
-          lower.startsWith('gemini-2.0') ||
-          lower === 'gemini-pro' ||
-          lower.startsWith('gemini-pro-')
-        ) {
-          return false;
-        }
-        if (
-          lower.includes('image') ||
-          lower.includes('tts') ||
-          lower.includes('live') ||
-          lower.includes('transcribe') ||
-          lower.includes('embedding') ||
-          lower.includes('robotics') ||
-          lower.includes('computer-use')
-        ) {
-          return false;
-        }
-        return true;
-      })
-      .map(([name]) => name)
-      .sort((a, b) => {
-        const score = (id: string) =>
-          (id.includes('flash-lite') ? 3 : id.includes('flash') ? 4 : id.includes('pro') ? 2 : 1) +
-          (id.includes('2.5') || id.includes('3.') || id.includes('4-') ? 2 : 0);
-        return score(b) - score(a);
-      });
-
-    for (const id of fallbackCandidates.slice(0, 3)) {
-      verifiedModels.push({
-        id,
-        supportsThinkingLevel: id.startsWith('gemini-4-') || id.startsWith('gemini-3-') || id.startsWith('gemini-2.5-'),
-        verified: true,
-      });
+  // Only list models if none of the default configured models responded to get()
+  if (verifiedModels.length === 0) {
+    try {
+      const discovered = await discoverFallbackModels(ai);
+      verifiedModels.push(...discovered);
+    } catch (err) {
+      const classified = classifyProviderError(err);
+      if (classified.code === 'API_KEY_INVALID') {
+        const entry: VerificationCacheEntry = {
+          expiresAt: Date.now() + 30_000,
+          status: {
+            configured: true,
+            keyValid: false,
+            ready: false,
+            errorCode: classified.code,
+            statusMessage: classified.message,
+          },
+          verifiedModels: [],
+        };
+        verificationCache = entry;
+        return { status: entry.status, verifiedModels: [] };
+      }
     }
   }
 
@@ -518,7 +521,7 @@ export function normalizeMessages(raw: unknown): IncomingMessage[] {
     throw new Error('Conversation messages array is required.');
   }
   const normalized: IncomingMessage[] = [];
-  for (const item of raw.slice(-24)) {
+  for (const item of raw.slice(-MAX_CHAT_HISTORY_MESSAGES)) {
     if (!item || typeof item !== 'object') {
       throw new Error('Invalid message entry.');
     }
@@ -565,7 +568,12 @@ export function normalizeMessages(raw: unknown): IncomingMessage[] {
   return normalized;
 }
 
-export function buildProviderParts(msg: IncomingMessage) {
+export function buildProviderParts(
+  msg: IncomingMessage,
+  options?: { includeBinaryAttachments?: boolean; isLatestTurn?: boolean }
+) {
+  const includeBinary = options?.includeBinaryAttachments ?? true;
+  const isLatest = options?.isLatestTurn ?? true;
   const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
 
   if (Array.isArray(msg.attachments)) {
@@ -577,27 +585,49 @@ export function buildProviderParts(msg: IncomingMessage) {
         if (!ALLOWED_INLINE_MIMES.has(att.mimeType)) {
           throw new Error(`Unsupported inline MIME type for "${att.name}".`);
         }
-        parts.push({
-          inlineData: {
-            mimeType: att.mimeType,
-            data: att.data,
-          },
-        });
+        if (includeBinary) {
+          parts.push({
+            inlineData: {
+              mimeType: att.mimeType,
+              data: att.data,
+            },
+          });
+        } else {
+          parts.push({ text: `[Previously attached ${att.kind}: ${att.name}]` });
+        }
       } else if (att.kind === 'text' && typeof att.data === 'string') {
+        const limit = isLatest ? 60000 : 8000;
         parts.push({
-          text: `[Attached file: ${att.name}]\n\`\`\`\n${att.data.slice(0, 60000)}\n\`\`\``,
+          text: `[Attached file: ${att.name}]\n\`\`\`\n${att.data.slice(0, limit)}\n\`\`\``,
         });
       }
     }
   }
 
-  if (msg.content.trim()) {
-    parts.push({ text: msg.content });
+  const trimmedContent = msg.content.trim();
+  if (trimmedContent) {
+    const text =
+      isLatest || msg.content.length <= MAX_OLDER_MESSAGE_CHARS
+        ? msg.content
+        : `${msg.content.slice(0, MAX_OLDER_MESSAGE_CHARS)}\n…[truncated earlier context]`;
+    parts.push({ text });
   } else if (parts.length > 0) {
     parts.push({ text: 'Please analyze the attached file(s).' });
   }
 
   return parts;
+}
+
+export function buildConversationContents(messages: IncomingMessage[]) {
+  const total = messages.length;
+  return messages.map((m, idx) => {
+    const isLatestTurn = idx === total - 1;
+    const includeBinaryAttachments = idx >= total - RECENT_ATTACHMENT_TURN_WINDOW;
+    return {
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: buildProviderParts(m, { includeBinaryAttachments, isLatestTurn }),
+    };
+  });
 }
 
 function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
@@ -619,21 +649,35 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 
 function computeBackoffMs(attempt: number, retryAfterSeconds?: number): number {
   if (retryAfterSeconds && retryAfterSeconds > 0) {
-    return Math.min(retryAfterSeconds * 1000, 6000);
+    return Math.min(retryAfterSeconds * 1000, 3500);
   }
-  const base = 350 * Math.pow(2, attempt - 1);
-  const jitter = Math.floor(Math.random() * 150);
-  return Math.min(base + jitter, 3500);
+  const base = 250 * Math.pow(2, attempt - 1);
+  const jitter = Math.floor(Math.random() * 100);
+  return Math.min(base + jitter, 1600);
 }
 
 function resolveThinkingConfig(
-  modelSpec: VerifiedModelOption
+  modelSpec: ConfiguredModelSpec
 ): { thinkingLevel: ThinkingLevel } | undefined {
   if (!modelSpec.supportsThinkingLevel) return undefined;
   const level = getDefaultThinkingLevel();
   if (level === 'LOW') return { thinkingLevel: ThinkingLevel.LOW };
   if (level === 'MEDIUM') return { thinkingLevel: ThinkingLevel.MEDIUM };
   return { thinkingLevel: ThinkingLevel.HIGH };
+}
+
+function getDirectCandidateSpecs(preferFast = true): ConfiguredModelSpec[] {
+  if (verificationCache && verificationCache.expiresAt > Date.now() && verificationCache.verifiedModels.length > 0) {
+    const cachedIds = verificationCache.verifiedModels.map((m) => m.id);
+    if (preferFast) {
+      return verificationCache.verifiedModels;
+    }
+    const ordered = parseConfiguredModelIds(false).filter((id) => cachedIds.includes(id));
+    if (ordered.length > 0) {
+      return ordered.map(getSpecForModel);
+    }
+  }
+  return parseConfiguredModelIds(preferFast).map(getSpecForModel);
 }
 
 export interface StreamWithFallbackOptions {
@@ -668,45 +712,23 @@ export async function streamChatWithRetryAndFallback(
     };
   }
 
-  const { status: providerStatus, verifiedModels } = await resolveVerifiedState();
-  if (!providerStatus.keyValid) {
-    return {
-      ok: false,
-      error: {
-        code: providerStatus.errorCode || 'API_KEY_INVALID',
-        status: 403,
-        message:
-          providerStatus.statusMessage ||
-          'AI service authentication failed. Check Settings > Secrets.',
-        allModelsFailed: true,
-      },
-    };
-  }
-
-  if (verifiedModels.length === 0) {
-    return {
-      ok: false,
-      error: {
-        code: 'UNSUPPORTED_MODEL',
-        status: 404,
-        message:
-          'No AI backend endpoints could be verified for this environment.',
-        allModelsFailed: true,
-      },
-    };
-  }
-
-  const maxAttemptsPerCandidate = verifiedModels.length > 1 ? 2 : 3;
+  // Start streaming immediately without blocking on models.list() preflight calls.
+  const candidates = getDirectCandidateSpecs(true);
+  const maxAttemptsPerCandidate = candidates.length > 1 ? 1 : 2;
   let lastError: ClassifiedError | null = null;
+  let sawUnsupportedModel = false;
 
-  for (const candidate of verifiedModels) {
+  const tryCandidateStream = async (
+    candidate: ConfiguredModelSpec,
+    maxAttempts: number
+  ): Promise<{ ok: true } | { ok: false; fatal?: ExecutionFailure }> => {
     const thinkingConfig = resolveThinkingConfig(candidate);
 
-    for (let attempt = 1; attempt <= maxAttemptsPerCandidate; attempt++) {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (options.abortSignal.aborted) {
         return {
           ok: false,
-          error: {
+          fatal: {
             code: 'API_ERROR',
             status: 499,
             message: 'Request cancelled.',
@@ -715,12 +737,26 @@ export async function streamChatWithRetryAndFallback(
         };
       }
 
+      const attemptController = new AbortController();
+      const onCallerAbort = () => attemptController.abort();
+      options.abortSignal.addEventListener('abort', onCallerAbort, { once: true });
+
       let emittedAnyChunk = false;
+      let timedOutBeforeFirstChunk = false;
+
+      const firstChunkTimer = setTimeout(() => {
+        if (!emittedAnyChunk) {
+          timedOutBeforeFirstChunk = true;
+          attemptController.abort();
+        }
+      }, STREAM_FIRST_CHUNK_TIMEOUT_MS);
+
       try {
         const stream = await ai.models.generateContentStream({
           model: candidate.id,
           contents: options.contents,
           config: {
+            abortSignal: attemptController.signal,
             systemInstruction: options.systemInstruction,
             ...(thinkingConfig ? { thinkingConfig } : {}),
           },
@@ -728,24 +764,58 @@ export async function streamChatWithRetryAndFallback(
 
         for await (const chunk of stream) {
           if (options.abortSignal.aborted) {
+            clearTimeout(firstChunkTimer);
+            options.abortSignal.removeEventListener('abort', onCallerAbort);
             return { ok: true };
           }
           const text = chunk.text;
           if (text) {
-            emittedAnyChunk = true;
+            if (!emittedAnyChunk) {
+              emittedAnyChunk = true;
+              clearTimeout(firstChunkTimer);
+            }
             options.onChunk(text);
           }
         }
 
+        clearTimeout(firstChunkTimer);
+        options.abortSignal.removeEventListener('abort', onCallerAbort);
         return { ok: true };
       } catch (err) {
-        const classified = classifyProviderError(err);
+        clearTimeout(firstChunkTimer);
+        options.abortSignal.removeEventListener('abort', onCallerAbort);
+
+        if (options.abortSignal.aborted) {
+          return {
+            ok: false,
+            fatal: {
+              code: 'API_ERROR',
+              status: 499,
+              message: 'Request cancelled.',
+              allModelsFailed: false,
+            },
+          };
+        }
+
+        const classified: ClassifiedError = timedOutBeforeFirstChunk
+          ? {
+              status: 504,
+              code: 'MODEL_UNAVAILABLE',
+              message:
+                'NEXUS AI took too long to respond. Please retry in a moment.',
+              retryable: true,
+            }
+          : classifyProviderError(err);
+
         lastError = classified;
+        if (classified.code === 'UNSUPPORTED_MODEL') {
+          sawUnsupportedModel = true;
+        }
 
         if (emittedAnyChunk) {
           return {
             ok: false,
-            error: {
+            fatal: {
               code: classified.code,
               status: classified.status,
               message: classified.message,
@@ -762,7 +832,7 @@ export async function streamChatWithRetryAndFallback(
           ) {
             return {
               ok: false,
-              error: {
+              fatal: {
                 code: classified.code,
                 status: classified.status,
                 message: classified.message,
@@ -773,14 +843,14 @@ export async function streamChatWithRetryAndFallback(
           break;
         }
 
-        if (attempt < maxAttemptsPerCandidate) {
+        if (attempt < maxAttempts) {
           const waitMs = computeBackoffMs(attempt, classified.retryAfterSeconds);
           try {
             await sleepWithAbort(waitMs, options.abortSignal);
           } catch {
             return {
               ok: false,
-              error: {
+              fatal: {
                 code: 'API_ERROR',
                 status: 499,
                 message: 'Request cancelled.',
@@ -791,11 +861,35 @@ export async function streamChatWithRetryAndFallback(
         }
       }
     }
+
+    return { ok: false };
+  };
+
+  for (const candidate of candidates) {
+    const res = await tryCandidateStream(candidate, maxAttemptsPerCandidate);
+    if (res.ok) return { ok: true };
+    if (res.fatal) return { ok: false, error: res.fatal };
   }
 
-  const finalErr = lastError || {
+  // On-demand fallback discovery only if configured model aliases returned 404
+  if (sawUnsupportedModel) {
+    try {
+      const discovered = await discoverFallbackModels(ai);
+      const triedIds = new Set(candidates.map((c) => c.id));
+      for (const fallback of discovered) {
+        if (triedIds.has(fallback.id)) continue;
+        const res = await tryCandidateStream(fallback, 1);
+        if (res.ok) return { ok: true };
+        if (res.fatal) return { ok: false, error: res.fatal };
+      }
+    } catch {
+      // Fall through to final error
+    }
+  }
+
+  const finalErr: ClassifiedError = lastError || {
     status: 503,
-    code: 'MODEL_UNAVAILABLE' as ChatErrorCode,
+    code: 'MODEL_UNAVAILABLE',
     message: 'NEXUS AI is temporarily busy. Please retry in a moment.',
     retryable: true,
   };
@@ -830,56 +924,36 @@ export async function generateStructuredWithRetryAndFallback(params: {
     };
   }
 
-  const { status: providerStatus, verifiedModels } = await resolveVerifiedState();
-  if (!providerStatus.keyValid) {
-    return {
-      ok: false,
-      error: {
-        code: providerStatus.errorCode || 'API_KEY_INVALID',
-        status: 403,
-        message:
-          providerStatus.statusMessage ||
-          'AI service authentication failed. Check Settings > Secrets.',
-        allModelsFailed: true,
-      },
-    };
-  }
-
-  if (verifiedModels.length === 0) {
-    return {
-      ok: false,
-      error: {
-        code: 'UNSUPPORTED_MODEL',
-        status: 404,
-        message: 'No AI backend endpoints could be verified.',
-        allModelsFailed: true,
-      },
-    };
-  }
-
-  const maxAttemptsPerCandidate = verifiedModels.length > 1 ? 2 : 3;
+  const candidates = getDirectCandidateSpecs(false);
+  const maxAttemptsPerCandidate = candidates.length > 1 ? 1 : 2;
   let lastError: ClassifiedError | null = null;
 
-  for (const candidate of verifiedModels) {
+  for (const candidate of candidates) {
     const thinkingConfig = resolveThinkingConfig(candidate);
     for (let attempt = 1; attempt <= maxAttemptsPerCandidate; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), STRUCTURED_REQUEST_TIMEOUT_MS);
+
       try {
         const response = await ai.models.generateContent({
           model: candidate.id,
           contents: params.contents,
           config: {
+            abortSignal: controller.signal,
             systemInstruction: params.systemInstruction,
             responseMimeType: 'application/json',
             responseSchema: params.responseSchema,
             ...(thinkingConfig ? { thinkingConfig } : {}),
           },
         });
+        clearTimeout(timer);
         const rawText = (response.text ?? '').trim();
         if (!rawText) {
           throw new Error('Empty structured response.');
         }
         return { ok: true, text: rawText };
       } catch (err) {
+        clearTimeout(timer);
         const classified = classifyProviderError(err);
         lastError = classified;
         if (!classified.retryable) {
@@ -904,9 +978,9 @@ export async function generateStructuredWithRetryAndFallback(params: {
     }
   }
 
-  const finalErr = lastError || {
+  const finalErr: ClassifiedError = lastError || {
     status: 503,
-    code: 'MODEL_UNAVAILABLE' as ChatErrorCode,
+    code: 'MODEL_UNAVAILABLE',
     message: 'NEXUS AI is temporarily unavailable. Please retry shortly.',
     retryable: true,
   };

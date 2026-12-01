@@ -1,7 +1,7 @@
 import type { IncomingMessage as NodeIncomingMessage, ServerResponse } from 'node:http';
 import { Type } from '@google/genai';
 import {
-  buildProviderParts,
+  buildConversationContents,
   generateStructuredWithRetryAndFallback,
   getVerifiedProviderStatus,
   normalizeMessages,
@@ -119,10 +119,7 @@ export async function handleChatStream(req: ApiRequest, res: ApiResponse): Promi
   let contents;
   try {
     normalizedMessages = normalizeMessages(body.messages);
-    contents = normalizedMessages.map((m) => ({
-      role: m.role === 'assistant' ? 'model' : 'user',
-      parts: buildProviderParts(m),
-    }));
+    contents = buildConversationContents(normalizedMessages);
   } catch (err) {
     sendJson(res, 400, {
       code: 'INVALID_REQUEST',
@@ -136,6 +133,7 @@ export async function handleChatStream(req: ApiRequest, res: ApiResponse): Promi
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
+  res.socket?.setNoDelay?.(true);
   res.flushHeaders?.();
 
   const abortController = new AbortController();

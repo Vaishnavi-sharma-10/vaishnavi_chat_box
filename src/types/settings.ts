@@ -13,7 +13,7 @@ export interface AppSettings {
   };
   profile: UserProfile;
   general: {
-    defaultLanding: 'home' | 'workspaces' | 'discover';
+    defaultLanding: 'chat' | 'home' | 'workspaces' | 'discover';
     confirmBeforeDelete: boolean;
     showKeyboardHints: boolean;
   };

@@ -11,15 +11,16 @@ export function TopBar() {
   const { workspaces } = useWorkspaceStore();
   const { conversations } = useChatStore();
 
-  const isChatRoute = location.pathname.startsWith('/chat');
+  const isChatRoute = location.pathname === '/' || location.pathname.startsWith('/chat');
   const currentWorkspace =
     !isChatRoute && id ? workspaces.find((w) => w.id === id) : undefined;
   const currentChat =
     isChatRoute && id ? conversations.find((c) => c.id === id) : undefined;
 
-  let sectionTitle = 'Main Canvas';
-  if (location.pathname === '/chat') sectionTitle = 'AI Chat';
+  let sectionTitle = 'AI Chat';
+  if (location.pathname === '/' || location.pathname === '/chat') sectionTitle = 'AI Chat';
   else if (currentChat) sectionTitle = currentChat.title;
+  else if (location.pathname === '/home') sectionTitle = 'Main Canvas';
   else if (location.pathname === '/discover') sectionTitle = 'Discover';
   else if (location.pathname === '/workspaces') sectionTitle = 'My Workspaces';
   else if (location.pathname === '/settings') sectionTitle = 'Settings';
@@ -56,7 +57,7 @@ export function TopBar() {
       {/* Zone 2: Concise navigation links */}
       <nav className="hidden md:flex items-center gap-6 text-[13px] font-medium text-ink-muted">
         <Link
-          to="/chat"
+          to="/"
           className={`whitespace-nowrap shrink-0 transition-colors ${
             isChatRoute ? 'text-ink' : 'hover:text-ink'
           }`}
@@ -64,9 +65,9 @@ export function TopBar() {
           Chat
         </Link>
         <Link
-          to="/"
+          to="/home"
           className={`whitespace-nowrap shrink-0 transition-colors ${
-            location.pathname === '/' ? 'text-ink' : 'hover:text-ink'
+            location.pathname === '/home' ? 'text-ink' : 'hover:text-ink'
           }`}
         >
           Home

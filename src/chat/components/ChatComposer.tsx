@@ -2,14 +2,24 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUp,
+  Check,
+  ChevronDown,
   FileText,
   Image as ImageIcon,
+  Languages,
+  Mic,
+  MicOff,
   Paperclip,
   Square,
   X,
 } from 'lucide-react';
 import type { ChatAttachment } from '../types/chat';
 import { formatBytes, processSelectedFiles } from '../utils/attachments';
+import {
+  useVoiceInput,
+  VOICE_LANGUAGE_OPTIONS,
+  type VoiceLanguageCode,
+} from '../hooks/useVoiceInput';
 
 interface ChatComposerProps {
   value: string;
@@ -34,7 +44,11 @@ export function ChatComposer({
 }: ChatComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const langMenuRef = useRef<HTMLDivElement | null>(null);
   const [processingFiles, setProcessingFiles] = useState(false);
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
+
+  const voice = useVoiceInput({ value, onChange });
 
   // Auto-grow textarea up to 200px
   useEffect(() => {
@@ -44,13 +58,50 @@ export function ChatComposer({
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [value]);
 
+  // Close language dropdown on outside click or Escape
+  useEffect(() => {
+    if (!langMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (langMenuRef.current && !langMenuRef.current.contains(e.target as Node)) {
+        setLangMenuOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLangMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [langMenuOpen]);
+
+  const validAttachments = attachments.filter((a) => a.kind !== 'unsupported');
+  const hasUnsupported = attachments.some((a) => a.kind === 'unsupported');
+  const canSend = !disabled && (value.trim().length > 0 || validAttachments.length > 0);
+
+  const triggerSend = () => {
+    if (voice.isListening) {
+      voice.cancelListening();
+    }
+    onSend();
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (!isStreaming && !disabled && (value.trim() || validAttachments.length > 0)) {
-        onSend();
+        triggerSend();
       }
     }
+  };
+
+  const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    if (voice.isListening) {
+      voice.cancelListening();
+    }
+    onChange(e.target.value);
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -69,12 +120,32 @@ export function ChatComposer({
     onAttachmentsChange(attachments.filter((a) => a.id !== id));
   };
 
-  const validAttachments = attachments.filter((a) => a.kind !== 'unsupported');
-  const hasUnsupported = attachments.some((a) => a.kind === 'unsupported');
-  const canSend = !disabled && (value.trim().length > 0 || validAttachments.length > 0);
+  const handleSelectLanguage = (code: VoiceLanguageCode) => {
+    setLangMenuOpen(false);
+    voice.setLanguage(code);
+    if (voice.isListening) {
+      voice.startListening(code);
+    }
+  };
+
+  const handleMicClick = () => {
+    setLangMenuOpen(false);
+    if (!voice.isSupported) {
+      voice.startListening();
+      textareaRef.current?.focus();
+      return;
+    }
+    voice.toggleListening();
+  };
 
   return (
-    <div className="rounded-xl border border-line-strong bg-surface shadow-lg transition-all focus-within:border-accent focus-within:shadow-[0_0_24px_-6px_rgba(157,123,255,0.25)]">
+    <div
+      className={`rounded-xl border bg-surface shadow-lg transition-all ${
+        voice.isListening
+          ? 'border-accent shadow-[0_0_24px_-6px_rgba(157,123,255,0.35)]'
+          : 'border-line-strong focus-within:border-accent focus-within:shadow-[0_0_24px_-6px_rgba(157,123,255,0.25)]'
+      }`}
+    >
       {/* Selected Attachments Strip */}
       {attachments.length > 0 && (
         <div className="flex flex-wrap gap-2 border-b border-line px-3.5 py-2.5 bg-surface-dim rounded-t-xl">
@@ -129,16 +200,76 @@ export function ChatComposer({
         </div>
       )}
 
+      {/* Voice Listening Indicator */}
+      {voice.isListening && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`flex items-center justify-between gap-3 border-b border-line bg-accent-soft px-3.5 py-2 text-xs ${
+            attachments.length === 0 ? 'rounded-t-xl' : ''
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="relative flex h-2.5 w-2.5 shrink-0">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-danger" />
+            </span>
+            <span className="font-medium text-ink truncate">
+              Listening ({voice.currentLanguageOption.label})…
+            </span>
+            <span className="hidden sm:inline text-[11px] text-ink-muted truncate">
+              Speak naturally — review or edit before sending
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={voice.stopListening}
+            className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-surface px-2.5 py-1 text-[11px] font-medium text-ink hover:bg-surface-high transition-colors shrink-0"
+          >
+            <Square className="h-2.5 w-2.5 fill-current text-danger" />
+            <span>Stop</span>
+          </button>
+        </div>
+      )}
+
+      {/* Voice Error / Unsupported Browser Notice */}
+      {voice.error && (
+        <div
+          role="alert"
+          className={`flex items-center justify-between gap-2.5 border-b border-line bg-danger/10 px-3.5 py-2 text-xs text-danger ${
+            attachments.length === 0 && !voice.isListening ? 'rounded-t-xl' : ''
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            <span className="leading-snug">{voice.error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={voice.clearError}
+            aria-label="Dismiss voice notice"
+            className="rounded p-0.5 opacity-75 hover:opacity-100 shrink-0"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Input Area */}
       <div className="px-3.5 pt-3 pb-2">
         <textarea
           ref={textareaRef}
           rows={1}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={handleTextareaChange}
           onKeyDown={handleKeyDown}
           disabled={disabled}
-          placeholder="Ask anything, paste code, attach a PDF or image..."
+          placeholder={
+            voice.isListening
+              ? `Listening in ${voice.currentLanguageOption.label}...`
+              : 'Ask anything, speak with the mic, or attach a file...'
+          }
           aria-label="Message NEXUS AI"
           className="w-full max-h-[200px] bg-transparent text-sm text-ink placeholder:text-ink-subtle focus:outline-none resize-none leading-relaxed"
         />
@@ -146,7 +277,7 @@ export function ChatComposer({
 
       {/* Toolbar */}
       <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             disabled={isStreaming || processingFiles}
@@ -165,17 +296,99 @@ export function ChatComposer({
             onChange={handleFileChange}
             className="hidden"
           />
-          <span className="hidden sm:inline font-mono text-[10px] text-ink-subtle">
+          <span className="hidden md:inline font-mono text-[10px] text-ink-subtle truncate">
             Enter to send · Shift+Enter for new line
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Speech Recognition Language Selector */}
+          <div className="relative" ref={langMenuRef}>
+            <button
+              type="button"
+              disabled={disabled || isStreaming}
+              onClick={() => setLangMenuOpen((open) => !open)}
+              title={`Voice language: ${voice.currentLanguageOption.label}`}
+              aria-label={`Voice recognition language: ${voice.currentLanguageOption.label}`}
+              aria-expanded={langMenuOpen}
+              aria-haspopup="listbox"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface-dim px-2 text-[11px] font-medium text-ink-muted hover:border-line-strong hover:text-ink disabled:opacity-40 transition-colors whitespace-nowrap"
+            >
+              <Languages className="h-3.5 w-3.5 text-ink-subtle shrink-0" />
+              <span>{voice.currentLanguageOption.shortLabel}</span>
+              <ChevronDown className="h-3 w-3 text-ink-subtle shrink-0" />
+            </button>
+
+            {langMenuOpen && (
+              <div
+                role="listbox"
+                aria-label="Select voice recognition language"
+                className="absolute bottom-full right-0 mb-2 w-56 rounded-xl border border-line-strong bg-surface p-1.5 shadow-xl z-30"
+              >
+                <div className="px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider text-ink-subtle">
+                  Voice Input Language
+                </div>
+                {VOICE_LANGUAGE_OPTIONS.map((opt) => {
+                  const selected = opt.code === voice.language;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      onClick={() => handleSelectLanguage(opt.code)}
+                      className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                        selected
+                          ? 'bg-surface-high text-ink'
+                          : 'text-ink-muted hover:bg-surface-dim hover:text-ink'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium">{opt.label}</div>
+                        <div className="text-[10px] text-ink-subtle truncate">
+                          {opt.description}
+                        </div>
+                      </div>
+                      {selected && <Check className="h-3.5 w-3.5 text-accent shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Microphone Button */}
+          <button
+            type="button"
+            disabled={disabled || isStreaming}
+            onClick={handleMicClick}
+            title={
+              !voice.isSupported
+                ? 'Voice input unavailable in this browser'
+                : voice.isListening
+                ? 'Stop listening'
+                : `Voice input (${voice.currentLanguageOption.label})`
+            }
+            aria-label={voice.isListening ? 'Stop voice input' : 'Start voice input'}
+            aria-pressed={voice.isListening}
+            className={`relative inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
+              voice.isListening
+                ? 'border-danger/60 bg-danger/15 text-danger ring-2 ring-danger/25'
+                : 'border-line bg-surface-dim text-ink-muted hover:border-line-strong hover:text-ink'
+            }`}
+          >
+            {voice.isListening ? (
+              <MicOff className="h-4 w-4 animate-pulse" />
+            ) : (
+              <Mic className="h-4 w-4" />
+            )}
+          </button>
+
           {isStreaming ? (
             <button
               type="button"
               onClick={onStop}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-surface-high px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-highest transition-colors whitespace-nowrap"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface-high px-3 text-xs font-medium text-ink hover:bg-surface-highest transition-colors whitespace-nowrap"
             >
               <Square className="h-3 w-3 fill-current text-danger" />
               <span>Stop</span>
@@ -184,7 +397,7 @@ export function ChatComposer({
             <button
               type="button"
               disabled={!canSend}
-              onClick={onSend}
+              onClick={triggerSend}
               aria-label="Send message"
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-accent-deep text-white hover:opacity-90 disabled:opacity-35 disabled:cursor-not-allowed transition-opacity"
             >

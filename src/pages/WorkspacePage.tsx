@@ -59,7 +59,7 @@ export function WorkspacePage() {
         </p>
         <div className="flex items-center justify-center gap-3 pt-2">
           <Link
-            to="/"
+            to="/home"
             className="rounded-lg bg-accent-deep px-4 py-2 text-xs font-semibold text-white hover:opacity-90"
           >
             Back to Home

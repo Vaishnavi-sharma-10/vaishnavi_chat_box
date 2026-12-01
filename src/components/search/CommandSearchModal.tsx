@@ -105,7 +105,7 @@ export function CommandSearchModal() {
         subtitle: 'Open prompt composer and recent workspaces',
         meta: 'Navigation',
         icon: 'home' as const,
-        action: () => navigate('/'),
+        action: () => navigate('/home'),
       },
       {
         id: 'nav_discover',

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -83,7 +83,7 @@ function getErrorIcon(code?: ChatErrorCode) {
   }
 }
 
-export function ChatMessageBubble({
+export const ChatMessageBubble = memo(function ChatMessageBubble({
   message,
   isLastAssistant,
   isStreamingAny,
@@ -269,4 +269,4 @@ export function ChatMessageBubble({
       </div>
     </article>
   );
-}
+});

@@ -119,7 +119,7 @@ export function MyWorkspacesPage() {
         <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
-            onClick={() => navigate('/')}
+            onClick={() => navigate('/home')}
             className="rounded-lg border border-line bg-surface px-3.5 py-2 text-xs font-medium text-ink-muted hover:text-ink transition-colors whitespace-nowrap"
           >
             Generate with Prompt

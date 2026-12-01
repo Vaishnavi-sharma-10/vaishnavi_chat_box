@@ -13,7 +13,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     role: 'Design Principal',
   },
   general: {
-    defaultLanding: 'home',
+    defaultLanding: 'chat',
     confirmBeforeDelete: true,
     showKeyboardHints: true,
   },
