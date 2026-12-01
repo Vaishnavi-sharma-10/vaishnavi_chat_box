@@ -15,9 +15,11 @@ import { useChatStore } from '../../store/useChatStore';
 import { useWorkspaceStore } from '../../store/useWorkspaceStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useChatStream } from '../hooks/useChatStream';
+import { useVoiceConversation } from '../hooks/useVoiceConversation';
 import { ChatWelcome } from '../components/ChatWelcome';
 import { ChatMessageBubble } from '../components/ChatMessageBubble';
 import { ChatComposer } from '../components/ChatComposer';
+import { VoiceModeBar } from '../components/VoiceModeBar';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Modal } from '../../components/ui/Modal';
 import { synthesizeWorkspacePlanFromChat } from '../../services/chat/chatService';
@@ -127,6 +129,14 @@ export function ChatPage() {
       sendUserPrompt,
     ]
   );
+
+  const voiceConv = useVoiceConversation({
+    conversationId: activeConversation?.id,
+    messages: activeConversation?.messages ?? [],
+    isStreaming,
+    onSendMessage: handleSend,
+    onStopGeneration: stopGeneration,
+  });
 
   const handleNewChat = () => {
     const conv = createConversation();
@@ -373,7 +383,10 @@ export function ChatPage() {
                 message={msg}
                 isLastAssistant={msg.id === lastAssistantId}
                 isStreamingAny={isStreaming}
+                isSpeakingThis={voiceConv.speakingMessageId === msg.id}
+                ttsSupported={voiceConv.speechSynthesisSupported}
                 onRegenerate={handleRegenerateMessage}
+                onToggleSpeak={voiceConv.replayMessage}
                 onTurnIntoWorkspace={handleTurnIntoWorkspace}
               />
             ))
@@ -385,17 +398,43 @@ export function ChatPage() {
       {/* Composer Dock */}
       <div className="border-t border-line/60 bg-canvas/95 backdrop-blur-md px-4 sm:px-6 py-4 shrink-0">
         <div className="mx-auto max-w-3xl">
-          <ChatComposer
-            value={composerText}
-            onChange={setComposerText}
-            attachments={attachments}
-            onAttachmentsChange={setAttachments}
-            isStreaming={isStreaming}
-            onSend={() => handleSend()}
-            onStop={() => {
-              if (activeConversation) stopGeneration(activeConversation.id);
-            }}
-          />
+          {voiceConv.voiceModeActive ? (
+            <VoiceModeBar
+              voiceState={voiceConv.voiceState}
+              isListening={voiceConv.isListening}
+              isSpeaking={voiceConv.isSpeaking}
+              isStreaming={isStreaming}
+              liveTranscript={voiceConv.liveTranscript}
+              manualDraft={voiceConv.manualDraft}
+              onManualDraftChange={voiceConv.setManualDraft}
+              voiceError={voiceConv.voiceError}
+              onDismissError={voiceConv.dismissError}
+              language={voiceConv.language}
+              currentLanguageOption={voiceConv.currentLanguageOption}
+              availableVoices={voiceConv.availableVoices}
+              speechRecognitionSupported={voiceConv.speechRecognitionSupported}
+              speechSynthesisSupported={voiceConv.speechSynthesisSupported}
+              onToggleMic={voiceConv.toggleMic}
+              onInterruptAndStop={voiceConv.interruptAndStop}
+              onSubmitManualDraft={voiceConv.submitManualDraft}
+              onChangeLanguage={voiceConv.changeLanguage}
+              onToggleMute={voiceConv.toggleMute}
+              onExitVoiceMode={voiceConv.exitVoiceMode}
+            />
+          ) : (
+            <ChatComposer
+              value={composerText}
+              onChange={setComposerText}
+              attachments={attachments}
+              onAttachmentsChange={setAttachments}
+              isStreaming={isStreaming}
+              onSend={() => handleSend()}
+              onStop={() => {
+                if (activeConversation) stopGeneration(activeConversation.id);
+              }}
+              onEnterVoiceMode={voiceConv.enterVoiceMode}
+            />
+          )}
         </div>
       </div>
 

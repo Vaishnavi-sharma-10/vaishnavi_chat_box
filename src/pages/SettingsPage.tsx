@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Download, RotateCcw, Trash2 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useWorkspaceStore } from '../store/useWorkspaceStore';
 import { useChatStore } from '../store/useChatStore';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { ttsEngine, type TTSVoiceInfo } from '../chat/services/ttsEngine';
 
 function SwitchToggle({
   checked,
@@ -45,6 +46,7 @@ export function SettingsPage() {
     updateProfile,
     updateGeneral,
     updateAISimulation,
+    updateVoice,
     setPersistLocally,
     resetSettings,
   } = useSettingsStore();
@@ -55,9 +57,16 @@ export function SettingsPage() {
   const [nameInput, setNameInput] = useState(settings.profile.name);
   const [roleInput, setRoleInput] = useState(settings.profile.role);
   const [profileSaved, setProfileSaved] = useState(false);
+  const [availableVoices, setAvailableVoices] = useState<TTSVoiceInfo[]>(() =>
+    ttsEngine.getAvailableVoices()
+  );
 
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+
+  useEffect(() => {
+    return ttsEngine.subscribeVoices(setAvailableVoices);
+  }, []);
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -288,7 +297,122 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* 5. Privacy & Local Storage */}
+      {/* 5. Voice Conversation */}
+      <section className="rounded-xl border border-line bg-surface divide-y divide-line">
+        <div className="px-5 py-4">
+          <h2 className="text-base font-semibold text-ink">Voice Conversation</h2>
+          <p className="text-xs text-ink-muted mt-0.5">
+            Configure spoken turn-taking and browser text-to-speech playback for NEXUS AI Voice Mode.
+          </p>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 px-5 py-4">
+          <div>
+            <div className="text-sm font-medium text-ink">Auto-Send After Speaking</div>
+            <div className="text-xs text-ink-muted">
+              Automatically submit your spoken question after a brief pause. Turn off to review or edit before sending.
+            </div>
+          </div>
+          <SwitchToggle
+            label="Auto-send after speaking"
+            checked={settings.voice.autoSend}
+            onChange={(val) => updateVoice({ autoSend: val })}
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-4 px-5 py-4">
+          <div>
+            <div className="text-sm font-medium text-ink">Auto-Resume Listening</div>
+            <div className="text-xs text-ink-muted">
+              Automatically reactivate the microphone once NEXUS finishes speaking a response.
+            </div>
+          </div>
+          <SwitchToggle
+            label="Auto-resume listening after reply"
+            checked={settings.voice.autoResume}
+            onChange={(val) => updateVoice({ autoResume: val })}
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-4 px-5 py-4">
+          <div>
+            <div className="text-sm font-medium text-ink">Skip Reading Code Blocks</div>
+            <div className="text-xs text-ink-muted">
+              Keep fenced code snippets visual in the chat instead of reading raw syntax aloud.
+            </div>
+          </div>
+          <SwitchToggle
+            label="Skip reading code blocks"
+            checked={!settings.voice.speakCodeBlocks}
+            onChange={(val) => updateVoice({ speakCodeBlocks: !val })}
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-4 px-5 py-4">
+          <div>
+            <div className="text-sm font-medium text-ink">Mute Spoken Responses</div>
+            <div className="text-xs text-ink-muted">
+              Keep Voice Mode text-only without speaking NEXUS replies aloud.
+            </div>
+          </div>
+          <SwitchToggle
+            label="Mute spoken responses"
+            checked={settings.voice.muted}
+            onChange={(val) => updateVoice({ muted: val })}
+          />
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4">
+          <div>
+            <div className="text-sm font-medium text-ink">Speaking Speed</div>
+            <div className="text-xs text-ink-muted">
+              Adjust playback rate for device speech synthesis.
+            </div>
+          </div>
+          <div className="inline-flex items-center rounded-lg border border-line bg-surface-dim p-0.5 self-start sm:self-auto">
+            {([0.95, 1.08, 1.2, 1.35] as const).map((rate) => (
+              <button
+                key={rate}
+                type="button"
+                onClick={() => updateVoice({ speechRate: rate })}
+                className={`px-3 py-1.5 rounded-md font-mono text-xs transition-colors ${
+                  Math.abs(settings.voice.speechRate - rate) < 0.02
+                    ? 'bg-surface-high text-ink font-medium'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                {rate}x
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {ttsEngine.isSupported() && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4">
+            <div>
+              <div className="text-sm font-medium text-ink">Preferred Device Voice</div>
+              <div className="text-xs text-ink-muted">
+                Choose a specific voice installed on this device or let NEXUS pick automatically.
+              </div>
+            </div>
+            <select
+              aria-label="Preferred device voice"
+              value={settings.voice.preferredVoiceURI}
+              onChange={(e) => updateVoice({ preferredVoiceURI: e.target.value })}
+              className="w-full sm:w-64 rounded-lg border border-line bg-surface-dim px-3 py-2 text-xs text-ink focus:border-accent focus:outline-none"
+            >
+              <option value="">Automatic (Best for language)</option>
+              {availableVoices.map((v) => (
+                <option key={v.voiceURI} value={v.voiceURI}>
+                  {v.name} ({v.lang})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </section>
+
+      {/* 6. Privacy & Local Storage */}
       <section className="rounded-xl border border-line bg-surface divide-y divide-line">
         <div className="px-5 py-4">
           <h2 className="text-base font-semibold text-ink">Privacy & Local Storage</h2>

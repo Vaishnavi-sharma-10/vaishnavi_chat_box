@@ -32,33 +32,33 @@ export const VOICE_LANGUAGE_OPTIONS: VoiceLanguageOption[] = [
 
 const VOICE_LANG_STORAGE_KEY = 'nexus_voice_lang_v1';
 
-interface SpeechRecognitionAlternativeLike {
+export interface SpeechRecognitionAlternativeLike {
   transcript: string;
   confidence: number;
 }
 
-interface SpeechRecognitionResultLike {
+export interface SpeechRecognitionResultLike {
   isFinal: boolean;
   length: number;
   [index: number]: SpeechRecognitionAlternativeLike;
 }
 
-interface SpeechRecognitionResultListLike {
+export interface SpeechRecognitionResultListLike {
   length: number;
   [index: number]: SpeechRecognitionResultLike;
 }
 
-interface SpeechRecognitionEventLike extends Event {
+export interface SpeechRecognitionEventLike extends Event {
   resultIndex: number;
   results: SpeechRecognitionResultListLike;
 }
 
-interface SpeechRecognitionErrorEventLike extends Event {
+export interface SpeechRecognitionErrorEventLike extends Event {
   error: string;
   message?: string;
 }
 
-interface SpeechRecognitionInstance extends EventTarget {
+export interface SpeechRecognitionInstance extends EventTarget {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
@@ -72,9 +72,9 @@ interface SpeechRecognitionInstance extends EventTarget {
   onend: ((ev: Event) => void) | null;
 }
 
-type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
+export type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
 
-function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | null {
+export function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | null {
   if (typeof window === 'undefined') return null;
   const win = window as unknown as {
     SpeechRecognition?: SpeechRecognitionConstructor;
@@ -83,7 +83,7 @@ function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | null 
   return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 
-function loadInitialLanguage(): VoiceLanguageCode {
+export function loadSavedVoiceLanguage(): VoiceLanguageCode {
   try {
     const saved = localStorage.getItem(VOICE_LANG_STORAGE_KEY);
     if (saved === 'en-US' || saved === 'hi-IN' || saved === 'en-IN') {
@@ -95,6 +95,14 @@ function loadInitialLanguage(): VoiceLanguageCode {
   return 'en-US';
 }
 
+export function saveVoiceLanguage(nextLang: VoiceLanguageCode): void {
+  try {
+    localStorage.setItem(VOICE_LANG_STORAGE_KEY, nextLang);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function composeText(base: string, finalText: string, interimText: string): string {
   const dictated = [finalText.trim(), interimText.trim()].filter(Boolean).join(' ');
   if (!dictated) return base;
@@ -103,7 +111,7 @@ function composeText(base: string, finalText: string, interimText: string): stri
   return `${base}${needsSpace ? ' ' : ''}${dictated}`;
 }
 
-function mapSpeechError(errorCode: string): string {
+export function mapSpeechError(errorCode: string): string {
   switch (errorCode) {
     case 'not-allowed':
     case 'service-not-allowed':
@@ -132,7 +140,7 @@ export function useVoiceInput({ value, onChange }: UseVoiceInputOptions) {
   const [isListening, setIsListening] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [language, setLanguageState] = useState<VoiceLanguageCode>(loadInitialLanguage);
+  const [language, setLanguageState] = useState<VoiceLanguageCode>(loadSavedVoiceLanguage);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const onChangeRef = useRef(onChange);
@@ -148,11 +156,7 @@ export function useVoiceInput({ value, onChange }: UseVoiceInputOptions) {
 
   const setLanguage = useCallback((nextLang: VoiceLanguageCode) => {
     setLanguageState(nextLang);
-    try {
-      localStorage.setItem(VOICE_LANG_STORAGE_KEY, nextLang);
-    } catch {
-      // Ignore storage errors
-    }
+    saveVoiceLanguage(nextLang);
   }, []);
 
   const clearError = useCallback(() => {

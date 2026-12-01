@@ -9,6 +9,8 @@ import {
   Loader2,
   RefreshCw,
   ServerCrash,
+  Volume2,
+  VolumeX,
   WifiOff,
 } from 'lucide-react';
 import { NexusLogo } from '../../components/ui/NexusLogo';
@@ -20,7 +22,10 @@ interface ChatMessageBubbleProps {
   message: ChatMessage;
   isLastAssistant: boolean;
   isStreamingAny: boolean;
+  isSpeakingThis?: boolean;
+  ttsSupported?: boolean;
   onRegenerate: (messageId: string) => void;
+  onToggleSpeak?: (messageId: string, content: string) => void;
   onTurnIntoWorkspace?: () => void;
 }
 
@@ -87,7 +92,10 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   message,
   isLastAssistant,
   isStreamingAny,
+  isSpeakingThis = false,
+  ttsSupported = true,
   onRegenerate,
+  onToggleSpeak,
   onTurnIntoWorkspace,
 }: ChatMessageBubbleProps) {
   const [copied, setCopied] = useState(false);
@@ -220,7 +228,9 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
         {message.status !== 'streaming' && message.status !== 'error' && message.content && (
           <div
             className={`mt-2.5 flex flex-wrap items-center justify-between gap-2 transition-opacity ${
-              isLastAssistant ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+              isLastAssistant || isSpeakingThis
+                ? 'opacity-100'
+                : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
             }`}
           >
             <div className="flex items-center gap-1">
@@ -241,6 +251,31 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
                   </>
                 )}
               </button>
+
+              {onToggleSpeak && ttsSupported && (
+                <button
+                  type="button"
+                  onClick={() => onToggleSpeak(message.id, message.content)}
+                  aria-label={isSpeakingThis ? 'Stop speaking response' : 'Listen to response'}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors ${
+                    isSpeakingThis
+                      ? 'bg-accent-soft text-accent font-medium'
+                      : 'text-ink-subtle hover:bg-surface-high hover:text-ink'
+                  }`}
+                >
+                  {isSpeakingThis ? (
+                    <>
+                      <VolumeX className="h-3.5 w-3.5" />
+                      <span>Stop</span>
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="h-3.5 w-3.5" />
+                      <span>Listen</span>
+                    </>
+                  )}
+                </button>
+              )}
 
               {isLastAssistant && !isStreamingAny && (
                 <button

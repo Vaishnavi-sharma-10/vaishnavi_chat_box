@@ -21,6 +21,14 @@ const DEFAULT_SETTINGS: AppSettings = {
     autoSuggestWidgets: true,
     responseVerbosity: 'concise',
   },
+  voice: {
+    autoSend: true,
+    autoResume: true,
+    speechRate: 1.08,
+    speakCodeBlocks: false,
+    preferredVoiceURI: '',
+    muted: false,
+  },
   privacy: {
     persistLocally: true,
   },
@@ -36,6 +44,7 @@ function loadInitialSettings(): AppSettings {
       profile: { ...DEFAULT_SETTINGS.profile, ...parsed.profile },
       general: { ...DEFAULT_SETTINGS.general, ...parsed.general },
       aiSimulation: { ...DEFAULT_SETTINGS.aiSimulation, ...parsed.aiSimulation },
+      voice: { ...DEFAULT_SETTINGS.voice, ...parsed.voice },
       privacy: { ...DEFAULT_SETTINGS.privacy, ...parsed.privacy },
     };
   } catch {
@@ -60,6 +69,7 @@ interface SettingsState {
   updateProfile: (name: string, role: string) => void;
   updateGeneral: (patch: Partial<AppSettings['general']>) => void;
   updateAISimulation: (patch: Partial<AppSettings['aiSimulation']>) => void;
+  updateVoice: (patch: Partial<AppSettings['voice']>) => void;
   setPersistLocally: (enabled: boolean) => void;
   resetSettings: () => void;
 }
@@ -107,6 +117,15 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const next: AppSettings = {
       ...get().settings,
       aiSimulation: { ...get().settings.aiSimulation, ...patch },
+    };
+    saveSettings(next);
+    set({ settings: next });
+  },
+
+  updateVoice: (patch) => {
+    const next: AppSettings = {
+      ...get().settings,
+      voice: { ...get().settings.voice, ...patch },
     };
     saveSettings(next);
     set({ settings: next });

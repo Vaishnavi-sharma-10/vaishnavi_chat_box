@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUp,
+  AudioLines,
   Check,
   ChevronDown,
   FileText,
@@ -30,6 +31,7 @@ interface ChatComposerProps {
   disabled?: boolean;
   onSend: () => void;
   onStop: () => void;
+  onEnterVoiceMode?: () => void;
 }
 
 export function ChatComposer({
@@ -41,6 +43,7 @@ export function ChatComposer({
   disabled,
   onSend,
   onStop,
+  onEnterVoiceMode,
 }: ChatComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -136,6 +139,14 @@ export function ChatComposer({
       return;
     }
     voice.toggleListening();
+  };
+
+  const handleEnterVoiceMode = () => {
+    setLangMenuOpen(false);
+    if (voice.isListening) {
+      voice.cancelListening();
+    }
+    onEnterVoiceMode?.();
   };
 
   return (
@@ -383,6 +394,21 @@ export function ChatComposer({
               <Mic className="h-4 w-4" />
             )}
           </button>
+
+          {/* Voice Conversation Mode Button */}
+          {onEnterVoiceMode && (
+            <button
+              type="button"
+              disabled={disabled || isStreaming}
+              onClick={handleEnterVoiceMode}
+              title="Open voice conversation mode"
+              aria-label="Open voice conversation mode"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface-dim px-2.5 text-xs font-medium text-ink-muted hover:border-accent/60 hover:text-ink disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+            >
+              <AudioLines className="h-3.5 w-3.5 text-accent shrink-0" />
+              <span className="hidden sm:inline">Voice</span>
+            </button>
+          )}
 
           {isStreaming ? (
             <button
